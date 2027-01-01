@@ -40,6 +40,13 @@ final class EditorModel: ObservableObject {
     @Published var presets: [String: Adjustments] = [:]
 
     @Published var histogram: [[Double]] = []
+    @Published var time = 0.0
+    @Published var duration = 0.0
+    @Published var playing = false
+    @Published var muted = false { didSet { player?.isMuted = muted } }
+    @Published var thumbnail: UIImage?
+    var thumbnailSource: CIImage?
+    private var timeObserver: Any?
     var photoData: Data?
     var lutText: String?
     var projectID = UUID()
@@ -87,12 +94,13 @@ final class EditorModel: ObservableObject {
     }
 
     private func setPhoto(_ image: CIImage, data: Data) {
-        asset = nil; clips = []; player?.pause(); player = nil
+        asset = nil; clips = []; detach(); player = nil
         photoData = data
         photo = image
         let s = min(1, 1400 / max(image.extent.width, image.extent.height))
         smallPhoto = image.transformed(by: CGAffineTransform(scaleX: s, y: s))
         refresh()
+        Task { await makeThumbnail() }
     }
 
     func open(_ project: Project) async {
@@ -118,6 +126,76 @@ final class EditorModel: ObservableObject {
             }
             await rebuild()
         }
+    }
+
+    private func attach(_ next: AVPlayer) {
+        detach()
+        next.isMuted = muted
+        timeObserver = next.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main
+        ) { [weak self] now in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.time = now.seconds
+                self.playing = (self.player?.rate ?? 0) > 0
+            }
+        }
+        player = next
+        time = 0
+        playing = false
+    }
+
+    private func detach() {
+        if let observer = timeObserver { player?.removeTimeObserver(observer) }
+        timeObserver = nil
+        player?.pause()
+    }
+
+    func togglePlay() {
+        guard let player = player else { return }
+        if player.rate > 0 {
+            player.pause()
+            playing = false
+        } else {
+            if time >= duration - 0.05 { player.seek(to: .zero) }
+            player.play()
+            playing = true
+        }
+    }
+
+    func seek(_ seconds: Double) {
+        time = seconds
+        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                     toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func close() {
+        detach()
+        player = nil
+        photo = nil; smallPhoto = nil; preview = nil; photoData = nil
+        asset = nil
+        clips = []
+        histogram = []
+        thumbnail = nil
+        thumbnailSource = nil
+        comparing = false
+    }
+
+    func rotate() { adjustments.crop.turns = (adjustments.crop.turns + 1) % 4 }
+
+    private func makeThumbnail() async {
+        guard let frame = await currentFrame(graded: false), !frame.extent.isEmpty else { return }
+        let k = 160 / max(frame.extent.width, frame.extent.height)
+        let small = frame.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        thumbnailSource = small
+        if let cg = context.createCGImage(small, from: small.extent) { thumbnail = UIImage(cgImage: cg) }
+    }
+
+    func render(_ look: Adjustments) -> UIImage? {
+        guard let source = thumbnailSource else { return nil }
+        let out = Engine.apply(source, look, lut: lut, time: 0)
+        guard let cg = context.createCGImage(out, from: out.extent) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     func saveProject() {
@@ -174,7 +252,7 @@ final class EditorModel: ObservableObject {
     }
 
     func rebuild() async {
-        guard !clips.isEmpty else { asset = nil; player = nil; return }
+        guard !clips.isEmpty else { asset = nil; detach(); player = nil; return }
         do {
             let built = try await Timeline.build(clips)
             guard let track = try await built.loadTracks(withMediaType: .video).first else { return }
@@ -183,8 +261,10 @@ final class EditorModel: ObservableObject {
             videoSize = CGSize(width: abs(rotated.width), height: abs(rotated.height))
             asset = built
             player?.pause()
-            player = AVPlayer(playerItem: AVPlayerItem(asset: built))
+            attach(AVPlayer(playerItem: AVPlayerItem(asset: built)))
+            duration = built.duration.seconds
             refresh()
+            await makeThumbnail()
         } catch {
             message = error.localizedDescription
         }

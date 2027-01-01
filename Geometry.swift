@@ -6,6 +6,7 @@ struct Crop: Codable, Equatable {
     var turns = 0
     var flip = false
     var angle = 0.0       // degrees
+    var squeeze = 1.0     // anamorphic desqueeze factor
 }
 
 enum Geometry {
@@ -19,6 +20,9 @@ enum Geometry {
         }
         if crop.flip {
             img = atOrigin(img.transformed(by: CGAffineTransform(scaleX: -1, y: 1)))
+        }
+        if crop.squeeze != 1 {
+            img = img.transformed(by: CGAffineTransform(scaleX: CGFloat(crop.squeeze), y: 1))
         }
         let base = img.extent.integral
         var width = base.width, height = base.height

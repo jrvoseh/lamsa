@@ -1,6 +1,5 @@
 import SwiftUI
 import CoreImage
-import PhotosUI
 
 private func bitmap(_ image: CIImage, side: Int, context: CIContext) -> [UInt8] {
     let e = image.extent
@@ -31,6 +30,7 @@ struct HistogramView: View {
 
     var body: some View {
         Canvas { context, size in
+            let colors: [Color] = [.red, .green, .blue]
             for (index, bins) in model.histogram.enumerated() {
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: size.height))
@@ -39,9 +39,10 @@ struct HistogramView: View {
                                              y: size.height * CGFloat(1 - v)))
                 }
                 path.addLine(to: CGPoint(x: size.width, y: size.height))
-                context.fill(path, with: .color([Color.red, .green, .blue][index].opacity(0.45)))
+                context.fill(path, with: .color(colors[index % 3].opacity(0.45)))
             }
         }
+        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
         .environment(\.layoutDirection, .leftToRight)
         .task {
             while !Task.isCancelled {
@@ -90,37 +91,10 @@ enum ShotMatch {
     }
 }
 
-enum Paper {
-    static func apply(_ img: CIImage, type: Int, mix: Double) -> CIImage {
-        guard type > 0, mix > 0 else { return img }
-        // black lift, white point, warmth
-        let table: [(Double, Double, Double)] = [(0.02, 0.97, 0.01), (0.09, 0.93, 0.02), (0.0, 1.0, 0.0)]
-        let (black, white, warm) = table[min(type, 3) - 1]
-        let lift = black * mix
-        let scale = 1 + (white - 1) * mix - lift
-        var out = img.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: CGFloat(scale), y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: CGFloat(scale), z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(scale), w: 0),
-            "inputBiasVector": CIVector(x: CGFloat(lift + warm * mix), y: CGFloat(lift), z: CGFloat(lift - warm * mix), w: 0)
-        ])
-        if type == 3 {
-            out = out.applyingFilter("CIColorControls", parameters: [
-                "inputContrast": 1 + 0.25 * mix, "inputSaturation": 1 + 0.15 * mix
-            ])
-        }
-        return out
-    }
-}
-
 enum Textures {
-    private static func screen(_ top: CIImage, over base: CIImage) -> CIImage {
-        top.applyingFilter("CIScreenBlendMode", parameters: ["inputBackgroundImage": base])
-    }
-
     // White specks cut out of random noise; stretched vertically they become scratches.
     private static func specks(_ extent: CGRect, threshold: CGFloat, sx: CGFloat, sy: CGFloat,
-                               shift: CGPoint, amount: CGFloat) -> CIImage? {
+                               shift: CGPoint, amount: Double) -> CIImage? {
         guard let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return nil }
         let k: CGFloat = 40
         let row = CIVector(x: k, y: 0, z: 0, w: 0)
@@ -134,11 +108,7 @@ enum Textures {
                 "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 1)
             ])
             .applyingFilter("CIColorClamp")
-            .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: amount, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: amount, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: amount, w: 0)
-            ])
+            .matrix(r: amount, g: amount, b: amount)
             .cropped(to: extent)
     }
 
@@ -147,18 +117,18 @@ enum Textures {
         let extent = input.extent
         let frame = Int(time * 24)
         let s = CGFloat(max(scale, 0.3))
-        if a[.dust] > 0, let d = specks(extent, threshold: 0.9985, sx: 4 * s, sy: 4 * s,
-                                        shift: CGPoint(x: (frame * 53) % 887, y: (frame * 97) % 883),
-                                        amount: CGFloat(a[.dust])) {
-            img = screen(d, over: img)
+        if a["textures.dust"] > 0, let d = specks(extent, threshold: 0.9985, sx: 4 * s, sy: 4 * s,
+                                                   shift: CGPoint(x: (frame * 53) % 887, y: (frame * 97) % 883),
+                                                   amount: a["textures.dust"]) {
+            img = d.screened(over: img)
         }
-        if a[.scratches] > 0, let d = specks(extent, threshold: 0.998, sx: 1.5 * s, sy: extent.height,
-                                             shift: CGPoint(x: (frame * 211) % 877, y: 2),
-                                             amount: CGFloat(a[.scratches] * 0.7)) {
-            img = screen(d, over: img)
+        if a["textures.scratches"] > 0, let d = specks(extent, threshold: 0.998, sx: 1.5 * s, sy: extent.height,
+                                                        shift: CGPoint(x: (frame * 211) % 877, y: 2),
+                                                        amount: a["textures.scratches"] * 0.7) {
+            img = d.screened(over: img)
         }
-        if a[.leak] > 0 {
-            let k = CGFloat(a[.leak])
+        if a["textures.leak"] > 0 {
+            let k = CGFloat(a["textures.leak"])
             let drift = CGFloat(sin(time * 0.8)) * extent.height * 0.1
             let leak = CIFilter(name: "CIRadialGradient", parameters: [
                 "inputCenter": CIVector(x: extent.minX, y: extent.midY + drift),
@@ -167,7 +137,7 @@ enum Textures {
                 "inputColor0": CIColor(red: k, green: k * 0.4, blue: k * 0.1),
                 "inputColor1": CIColor(red: 0, green: 0, blue: 0)
             ])?.outputImage?.cropped(to: extent)
-            if let leak = leak { img = screen(leak, over: img) }
+            if let leak = leak { img = leak.screened(over: img) }
         }
         return img
     }
@@ -195,49 +165,8 @@ enum SkyMask {
             "inputColor1": CIColor(red: 1, green: 1, blue: 1)
         ])?.outputImage?.cropped(to: e) else { return nil }
         var mask = colors.applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": top])
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: Double(min(e.width, e.height)) / 300)
-            .cropped(to: e)
+            .blurred(Double(min(e.width, e.height)) / 300)
         if invert { mask = mask.applyingFilter("CIColorInvert") }
         return mask
-    }
-}
-
-struct MatchPanel: View {
-    @ObservedObject var model: EditorModel
-    @State private var item: PhotosPickerItem?
-
-    var body: some View {
-        PhotosPicker(tr("اختار صورة مرجعية", "Choose reference photo"), selection: $item, matching: .images)
-            .buttonStyle(.bordered)
-            .onChange(of: item) { new in
-                if let new = new { Task { await model.matchShot(new) } }
-            }
-        if model.adjustments.match != Adjustments().match {
-            Row(title: tr("قوة المطابقة", "Match strength"), value: Binding(
-                get: { model.adjustments[.matchMix] },
-                set: { model.adjustments[.matchMix] = $0 }), range: 0...1)
-            Button(tr("إلغاء المطابقة", "Clear match"), role: .destructive) { model.adjustments.match = Adjustments().match }
-        }
-    }
-}
-
-struct PaperPanel: View {
-    @ObservedObject var model: EditorModel
-
-    var body: some View {
-        Text(tr("ورق الطباعة", "Print paper")).font(.headline)
-        Picker("", selection: $model.adjustments.paper) {
-            Text(tr("بدون", "None")).tag(0)
-            Text(tr("محايد", "Neutral")).tag(1)
-            Text(tr("مطفي", "Matte")).tag(2)
-            Text(tr("لامع", "Glossy")).tag(3)
-        }
-        .pickerStyle(.segmented)
-        if model.adjustments.paper > 0 {
-            Row(title: tr("قوة الورق", "Paper strength"), value: Binding(
-                get: { model.adjustments[.paperMix] },
-                set: { model.adjustments[.paperMix] = $0 }), range: 0...1)
-        }
     }
 }
