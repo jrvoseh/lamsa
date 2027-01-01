@@ -1,0 +1,34 @@
+name: Lamsa
+options:
+  bundleIdPrefix: com.lamsa
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Lamsa:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+      - Engine.swift
+      - Model.swift
+      - Views.swift
+      - Color.swift
+      - Geometry.swift
+      - Panels.swift
+      - Extras.swift
+      - Export.swift
+      - Projects.swift
+      - Settings.swift
+      - Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lamsa.editor
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Lamsa saves your edited photos and videos."
